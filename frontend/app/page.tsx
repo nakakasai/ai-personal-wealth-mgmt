@@ -53,6 +53,21 @@ type PaytmPortfolio = {
   price_as_of: string;
 };
 
+type CasPortfolio = {
+  source: string;
+  scheme_count: number;
+  currency: "INR";
+  base_currency: "JPY";
+  total_invested_value: number | null;
+  total_current_value: number;
+  total_gain_loss: number | null;
+  total_gain_loss_percentage: number | null;
+  inr_to_jpy_rate: number;
+  fx_rate_date: string;
+  total_invested_value_jpy: number | null;
+  total_current_value_jpy: number;
+};
+
 const CATEGORY_COLORS = [
   "#2563EB",
   "#7C3AED",
@@ -203,6 +218,13 @@ export default function DashboardPage() {
   const [paytmLoading, setPaytmLoading] = useState(false);
   const [paytmMessage, setPaytmMessage] = useState("");
   const [paytmError, setPaytmError] = useState("");
+  const [casFile, setCasFile] = useState<File | null>(null);
+  const [casPassword, setCasPassword] = useState("");
+  const [casImported, setCasImported] = useState(false);
+  const [casPortfolio, setCasPortfolio] = useState<CasPortfolio | null>(null);
+  const [casLoading, setCasLoading] = useState(false);
+  const [casMessage, setCasMessage] = useState("");
+  const [casError, setCasError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedMonth, setSelectedMonth] = useState<string>("");
@@ -350,6 +372,63 @@ export default function DashboardPage() {
     }
   };
 
+  const handleCasImport = async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    if (!casFile) {
+      setCasError("Select your CAMS or KFintech CAS PDF first.");
+      return;
+    }
+
+    setCasLoading(true);
+    setCasError("");
+    setCasMessage("Reading the statement and updating Net Worth...");
+    const formData = new FormData();
+    formData.append("file", casFile);
+    formData.append("password", casPassword);
+
+    try {
+      const res = await fetch(`${API_BASE}/mutual-funds/cas/import`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not import the CAS statement");
+      }
+      const portfolio = (await res.json()) as CasPortfolio;
+      setCasPortfolio(portfolio);
+      setCasImported(true);
+      setCasPassword("");
+      setCasMessage(
+        `Imported ${portfolio.scheme_count} mutual-fund schemes and updated Net Worth.`,
+      );
+      await fetchWealthSummary(token);
+    } catch (err: any) {
+      setCasError(err.message || "Could not import the CAS statement");
+      setCasMessage("");
+    } finally {
+      setCasLoading(false);
+    }
+  };
+
+  const fetchCasStatus = async (token: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/mutual-funds/cas/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const body = await res.json();
+      setCasImported(Boolean(body.imported));
+    } catch {
+      // CAS import remains optional when the backend is temporarily unavailable.
+    }
+  };
+
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -358,6 +437,7 @@ export default function DashboardPage() {
     }
     fetchData(token, selectedMonth, selectedSource);
     fetchWealthSummary(token);
+    fetchCasStatus(token);
     fetchPaytmStatus(token).then((connected) => {
       const returnedFromPaytm =
         new URLSearchParams(window.location.search).get("paytm") === "connected";
@@ -729,6 +809,100 @@ export default function DashboardPage() {
           {(paytmMessage || paytmError) && (
             <p className={paytmError ? "brokerNotice error" : "brokerNotice"}>
               {paytmError || paytmMessage}
+            </p>
+          )}
+        </section>
+
+        <section className="brokerCard casCard">
+          <div className="brokerIdentity">
+            <div className="brokerLogo fundLogo">MF</div>
+            <div>
+              <div className="brokerTitleRow">
+                <h2>Indian Mutual Funds · Consolidated CAS</h2>
+                <span className={casImported ? "statusBadge connected" : "statusBadge"}>
+                  {casImported ? "Imported" : "Import required"}
+                </span>
+              </div>
+              <p>
+                Import one CAMS/KFintech consolidated statement covering Paytm Money,
+                FundsIndia, Sharekhan, HDFC Securities, and direct AMC folios.
+              </p>
+            </div>
+          </div>
+
+          {casPortfolio && (
+            <div className="brokerMetrics">
+              <div>
+                <span>Schemes</span>
+                <strong>{casPortfolio.scheme_count}</strong>
+              </div>
+              <div>
+                <span>Current value</span>
+                <strong>₹ {formatCurrency(casPortfolio.total_current_value)}</strong>
+              </div>
+              <div>
+                <span>Invested</span>
+                <strong>
+                  {casPortfolio.total_invested_value == null
+                    ? "Not included in CAS"
+                    : `₹ ${formatCurrency(casPortfolio.total_invested_value)}`}
+                </strong>
+              </div>
+              <div>
+                <span>Net Worth value</span>
+                <strong>¥ {formatCurrency(casPortfolio.total_current_value_jpy)}</strong>
+                <small>
+                  1 INR = {casPortfolio.inr_to_jpy_rate} JPY · ECB {casPortfolio.fx_rate_date}
+                </small>
+              </div>
+            </div>
+          )}
+
+          <div className="casSteps">
+            <p>
+              <strong>1.</strong>{" "}
+              <a
+                href="https://www.camsonline.com/Investors/Statements/Consolidated-Account-Statement"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Request a CAS from CAMS
+              </a>{" "}
+              using Detailed and Without Zero Balance Folios.
+            </p>
+            <p><strong>2.</strong> Download the PDF received at your registered email address.</p>
+            <p><strong>3.</strong> Select it below and enter its PDF password. The file and password are not retained.</p>
+          </div>
+
+          <div className="casUploadRow">
+            <label className="filePicker">
+              <span>{casFile ? casFile.name : "Choose CAS PDF"}</span>
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={(event) => setCasFile(event.target.files?.[0] || null)}
+              />
+            </label>
+            <input
+              className="passwordInput"
+              type="password"
+              value={casPassword}
+              onChange={(event) => setCasPassword(event.target.value)}
+              placeholder="PDF password (leave blank if none)"
+              autoComplete="off"
+            />
+            <button
+              className="darkBtn"
+              onClick={handleCasImport}
+              disabled={!casFile || casLoading}
+            >
+              {casLoading ? "Importing..." : "Import Mutual Funds"}
+            </button>
+          </div>
+
+          {(casMessage || casError) && (
+            <p className={casError ? "brokerNotice error" : "brokerNotice"}>
+              {casError || casMessage}
             </p>
           )}
         </section>
@@ -2053,6 +2227,86 @@ function DashboardStyles() {
       }
       .brokerNotice.error {
         color: #be123c;
+      }
+      .casCard {
+        display: block;
+        border-color: #d8e8e1;
+        background: linear-gradient(135deg, #ffffff 0%, #ecfdf5 100%);
+      }
+      .casCard .brokerMetrics {
+        margin-top: 18px;
+      }
+      .fundLogo {
+        background: linear-gradient(135deg, #047857, #0f766e);
+        font-size: 13px;
+        letter-spacing: 0.04em;
+      }
+      .casSteps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+        margin: 18px 0;
+      }
+      .casSteps p {
+        margin: 0;
+        padding: 12px 14px;
+        border: 1px solid #dbe7e3;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.78);
+        color: #475569;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .casSteps strong {
+        color: #047857;
+      }
+      .casSteps a {
+        color: #0369a1;
+        font-weight: 800;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .casUploadRow {
+        display: grid;
+        grid-template-columns: minmax(250px, 1.2fr) minmax(240px, 1fr) auto;
+        gap: 12px;
+        align-items: center;
+      }
+      .filePicker,
+      .passwordInput {
+        height: 42px;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        background: #ffffff;
+        color: #334155;
+        font-size: 12px;
+      }
+      .filePicker {
+        display: flex;
+        align-items: center;
+        padding: 0 14px;
+        cursor: pointer;
+        overflow: hidden;
+      }
+      .filePicker span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .filePicker input {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+      }
+      .passwordInput {
+        padding: 0 14px;
+        outline: none;
+      }
+      .passwordInput:focus,
+      .filePicker:focus-within {
+        border-color: #0f766e;
+        box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
       }
       @media (max-width: 1250px) {
         .dashboardWrap {
