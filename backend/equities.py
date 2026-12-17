@@ -1,6 +1,7 @@
 import json
 import os
 import secrets
+import ssl
 from datetime import datetime, timedelta
 from threading import Lock
 from typing import Any
@@ -8,6 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
+
+import certifi
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
@@ -122,7 +125,8 @@ def _inr_to_jpy_rate() -> tuple[float, str]:
         method="GET",
     )
     try:
-        with urlopen(request, timeout=15) as response:
+        ssl_context = ssl.create_default_context(cafile=certifi.where())
+        with urlopen(request, timeout=15, context=ssl_context) as response:
             root = ElementTree.fromstring(response.read())
     except (HTTPError, URLError, TimeoutError, ElementTree.ParseError) as exc:
         raise HTTPException(
