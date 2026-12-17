@@ -12,6 +12,7 @@ import dashboard
 import networth
 import equities
 import sharekhan_equities
+import mutual_funds
 
 
 app = FastAPI()
@@ -52,6 +53,7 @@ app.include_router(dashboard.router)
 app.include_router(networth.router)
 app.include_router(equities.router)
 app.include_router(sharekhan_equities.router)
+app.include_router(mutual_funds.router)
 
 
 # =====================================================
