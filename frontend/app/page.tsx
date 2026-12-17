@@ -56,6 +56,8 @@ type PaytmPortfolio = {
 type CasPortfolio = {
   source: string;
   scheme_count: number;
+  statement_format?: "summary" | "detailed";
+  rounding_difference?: number;
   currency: "INR";
   base_currency: "JPY";
   total_invested_value: number | null;
@@ -405,13 +407,14 @@ export default function DashboardPage() {
       setCasImported(true);
       setCasPassword("");
       setCasMessage(
-        `Imported ${portfolio.scheme_count} mutual-fund schemes and updated Net Worth.`,
+        `Imported ${portfolio.scheme_count} mutual-fund holdings and updated Net Worth.`,
       );
       await fetchWealthSummary(token);
     } catch (err: any) {
       setCasError(err.message || "Could not import the CAS statement");
       setCasMessage("");
     } finally {
+      setCasPassword("");
       setCasLoading(false);
     }
   };
@@ -833,12 +836,15 @@ export default function DashboardPage() {
           {casPortfolio && (
             <div className="brokerMetrics">
               <div>
-                <span>Schemes</span>
+                <span>Holdings</span>
                 <strong>{casPortfolio.scheme_count}</strong>
               </div>
               <div>
                 <span>Current value</span>
-                <strong>₹ {formatCurrency(casPortfolio.total_current_value)}</strong>
+                <strong>₹ {casPortfolio.total_current_value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                {casPortfolio.rounding_difference != null && casPortfolio.rounding_difference !== 0 && (
+                  <small>Statement total (includes row rounding)</small>
+                )}
               </div>
               <div>
                 <span>Invested</span>
@@ -868,7 +874,7 @@ export default function DashboardPage() {
               >
                 Request a CAS from CAMS
               </a>{" "}
-              using Detailed and Without Zero Balance Folios.
+              using Summary or Detailed. Zero-balance holdings are automatically excluded.
             </p>
             <p><strong>2.</strong> Download the PDF received at your registered email address.</p>
             <p><strong>3.</strong> Select it below and enter its PDF password. The file and password are not retained.</p>
@@ -2371,3 +2377,4 @@ function DashboardStyles() {
     `}</style>
   );
 }
+

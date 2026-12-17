@@ -1,14 +1,16 @@
 import io
-import re
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 import pdfplumber
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
 from equities import _inr_to_jpy_rate
-from models import WealthAsset
+from models import User, WealthAsset
+from cas_parser import CasParseError, parse_cas_text
 from networth import create_or_update_snapshot, get_current_user_id, get_db
 
 
@@ -19,114 +21,9 @@ CAS_INSTITUTION = "CAMS/KFintech CAS"
 CAS_SOURCE_TYPE = "cas_pdf"
 
 
-def _amount(value: str | None) -> float | None:
-    if not value:
-        return None
-    try:
-        return float(value.replace(",", "").replace("₹", "").strip())
-    except ValueError:
-        return None
-
-
-def _clean_line(value: str) -> str:
-    return re.sub(r"\s+", " ", value).strip()
-
-
-def _safe_scheme_name(lines: list[str], index: int) -> str:
-    """Find the nearest human-readable scheme name before a balance line."""
-    ignored = (
-        "folio no", "pan:", "registrar", "opening unit", "closing unit",
-        "transaction", "date ", "email id", "mobile", "nominee",
-    )
-    for candidate in reversed(lines[max(0, index - 9):index]):
-        lowered = candidate.lower()
-        if not candidate or any(item in lowered for item in ignored):
-            continue
-        candidate = re.sub(r"\bISIN\s*:?\s*[A-Z0-9]+.*$", "", candidate, flags=re.I)
-        candidate = re.sub(r"\bAdvisor\s*:.*$", "", candidate, flags=re.I)
-        candidate = _clean_line(candidate).strip("-:|")
-        if len(candidate) >= 5 and any(character.isalpha() for character in candidate):
-            return candidate[:255]
-    return "Mutual Fund Scheme"
-
-
-def _find_number(patterns: list[str], text: str) -> float | None:
-    for pattern in patterns:
-        match = re.search(pattern, text, flags=re.I)
-        if match:
-            value = _amount(match.group(1))
-            if value is not None:
-                return value
-    return None
-
-
 def _parse_cas_text(text: str) -> list[dict[str, Any]]:
-    """Parse CAMS/KFintech CAS holdings without retaining PAN or folio data.
-
-    CAS layouts differ by RTA and statement version, so matching is based on
-    labelled balance, NAV, valuation and cost fields rather than coordinates.
-    """
-    lines = [_clean_line(line) for line in text.splitlines() if _clean_line(line)]
-    schemes: list[dict[str, Any]] = []
-    seen: set[tuple[str, float, float]] = set()
-
-    for index, line in enumerate(lines):
-        if not re.search(r"(?:closing\s+(?:unit\s+)?balance|unit\s+balance)", line, re.I):
-            continue
-
-        block = " ".join(lines[index:min(len(lines), index + 7)])
-        units = _find_number(
-            [
-                r"closing\s+(?:unit\s+)?balance\s*[:\-]?\s*([\d,]+(?:\.\d+)?)",
-                r"unit\s+balance\s*[:\-]?\s*([\d,]+(?:\.\d+)?)",
-            ],
-            block,
-        )
-        nav = _find_number(
-            [
-                r"NAV(?:\s+on\s+[^:|]+)?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)",
-                r"NAV\s+(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)",
-            ],
-            block,
-        )
-        current_value = _find_number(
-            [
-                r"(?:valuation|market\s+value|current\s+value)\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)",
-            ],
-            block,
-        )
-        invested_value = _find_number(
-            [
-                r"(?:cost\s+value|amount\s+invested|invested\s+value)\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)",
-            ],
-            block,
-        )
-
-        if units is None:
-            continue
-        if current_value is None and nav is not None:
-            current_value = units * nav
-        if current_value is None or current_value < 0:
-            continue
-
-        name = _safe_scheme_name(lines, index)
-        isin_match = re.search(r"\b(IN[EF][A-Z0-9]{9})\b", " ".join(lines[max(0, index - 9):index + 2]))
-        key = (name.lower(), round(units, 6), round(current_value, 2))
-        if key in seen:
-            continue
-        seen.add(key)
-        schemes.append(
-            {
-                "scheme_name": name,
-                "isin": isin_match.group(1) if isin_match else None,
-                "units": round(units, 6),
-                "nav": round(nav, 6) if nav is not None else None,
-                "invested_value": round(invested_value, 2) if invested_value is not None else None,
-                "current_value": round(current_value, 2),
-            }
-        )
-
-    return schemes
+    """Backward-compatible holdings-only helper."""
+    return parse_cas_text(text).schemes
 
 
 def _extract_pdf(contents: bytes, password: str) -> str:
@@ -139,7 +36,7 @@ def _extract_pdf(contents: bytes, password: str) -> str:
             detail = "The CAS PDF password is incorrect"
         else:
             detail = "The uploaded file could not be read as a CAS PDF"
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail) from None
 
 
 @router.get("/status")
@@ -185,37 +82,58 @@ async def import_cas(
         raise HTTPException(status_code=415, detail="The selected file is not a PDF")
 
     text = _extract_pdf(contents, password)
-    schemes = _parse_cas_text(text)
+    try:
+        portfolio = parse_cas_text(text)
+    except CasParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    schemes = portfolio.schemes
     if not schemes:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=(
-                "No mutual-fund holdings were found. Upload a detailed CAMS/KFintech "
-                "CAS with 'Without Zero Balance Folios' selected."
+                "No non-zero mutual-fund holdings were found in this CAMS/KFintech "
+                "summary or detailed CAS."
             ),
         )
 
-    total_current_inr = round(sum(item["current_value"] for item in schemes), 2)
-    costs = [item["invested_value"] for item in schemes if item["invested_value"] is not None]
-    total_invested_inr = round(sum(costs), 2) if costs else None
+    total_current_inr = float(portfolio.total_current_value)
+    total_invested_inr = (
+        float(portfolio.total_invested_value)
+        if portfolio.total_invested_value is not None else None
+    )
     fx_rate, fx_rate_date = _inr_to_jpy_rate()
-    total_current_jpy = round(total_current_inr * fx_rate, 2)
+    def convert_to_jpy(amount: Decimal) -> float:
+        return float((amount * Decimal(str(fx_rate))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    total_current_jpy = convert_to_jpy(portfolio.total_current_value)
     total_invested_jpy = (
-        round(total_invested_inr * fx_rate, 2) if total_invested_inr is not None else None
+        convert_to_jpy(portfolio.total_invested_value)
+        if portfolio.total_invested_value is not None else None
     )
 
-    asset = (
+    # Serialize imports even when no CAS asset exists yet. SQLite (the MVP
+    # default) needs a write transaction, while PostgreSQL can lock the user row.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(sql_text("BEGIN IMMEDIATE"))
+    user = db.query(User).filter(User.id == user_id).with_for_update().first()
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found")
+    existing = (
         db.query(WealthAsset)
         .filter(
             WealthAsset.user_id == user_id,
             WealthAsset.institution == CAS_INSTITUTION,
             WealthAsset.source_type == CAS_SOURCE_TYPE,
         )
-        .first()
+        .order_by(WealthAsset.id)
+        .all()
     )
+    asset = existing[0] if existing else None
+    for duplicate in existing[1:]:
+        db.delete(duplicate)
     note = (
         f"CAS: INR {total_current_inr:,.2f} current value; "
-        f"{len(schemes)} schemes; converted at 1 INR = {fx_rate:.6f} JPY "
+        f"{len(schemes)} holdings ({portfolio.statement_format} CAS); converted at 1 INR = {fx_rate:.6f} JPY "
         f"(ECB {fx_rate_date}); imported {datetime.utcnow().isoformat()}Z"
     )
     if asset is None:
@@ -238,9 +156,11 @@ async def import_cas(
         asset.notes = note
         asset.updated_at = datetime.utcnow()
 
-    db.commit()
-    db.refresh(asset)
+    # Snapshot helper commits; flush first because this application's session
+    # disables autoflush. Keep the asset update and snapshot in one transaction.
+    db.flush()
     create_or_update_snapshot(db, user_id)
+    db.refresh(asset)
 
     total_gain = (
         round(total_current_inr - total_invested_inr, 2)
@@ -250,6 +170,13 @@ async def import_cas(
     return {
         "source": CAS_INSTITUTION,
         "scheme_count": len(schemes),
+        "statement_format": portfolio.statement_format,
+        "reported_market_value": (
+            float(portfolio.reported_market_value)
+            if portfolio.reported_market_value is not None else None
+        ),
+        "holdings_market_value": float(portfolio.holdings_market_value),
+        "rounding_difference": float(portfolio.total_current_value - portfolio.holdings_market_value),
         "currency": "INR",
         "base_currency": "JPY",
         "total_invested_value": total_invested_inr,
@@ -267,3 +194,4 @@ async def import_cas(
         "asset_id": asset.id,
         "schemes": schemes,
     }
+
