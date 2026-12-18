@@ -65,6 +65,34 @@ class CasImportTests(unittest.TestCase):
         wealth = get_net_worth_summary(self.db, 1)
         self.assertEqual(wealth.total_assets, first["total_current_value_jpy"])
 
+    def test_pdfium_is_used_when_pdfplumber_cannot_open_cas(self):
+        with patch.object(
+            mutual_funds,
+            "_extract_pdf_with_pdfplumber",
+            side_effect=ValueError("unsupported encryption"),
+        ), patch.object(
+            mutual_funds,
+            "_extract_pdf_with_pdfium",
+            return_value=SUMMARY,
+        ) as fallback:
+            self.assertEqual(mutual_funds._extract_pdf(b"%PDF-test", "secret"), SUMMARY)
+            fallback.assert_called_once_with(b"%PDF-test", "secret")
+
+    def test_wrong_pdf_password_has_specific_error(self):
+        with patch.object(
+            mutual_funds,
+            "_extract_pdf_with_pdfplumber",
+            side_effect=ValueError("document is encrypted; password required"),
+        ), patch.object(
+            mutual_funds,
+            "_extract_pdf_with_pdfium",
+            side_effect=ValueError("incorrect password"),
+        ):
+            with self.assertRaises(HTTPException) as error:
+                mutual_funds._extract_pdf(b"%PDF-test", "wrong")
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(error.exception.detail, "The CAS PDF password is incorrect")
+
 
 if __name__ == "__main__":
     unittest.main()
