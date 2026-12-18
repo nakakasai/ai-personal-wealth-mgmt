@@ -77,6 +77,11 @@ type CasPortfolio = {
   total_current_value_jpy: number;
 };
 
+type FundsIndiaStatus = {
+  imported: boolean;
+  covered_by_cas: boolean;
+};
+
 const CATEGORY_COLORS = [
   "#2563EB",
   "#7C3AED",
@@ -241,6 +246,13 @@ export default function DashboardPage() {
   const [casLoading, setCasLoading] = useState(false);
   const [casMessage, setCasMessage] = useState("");
   const [casError, setCasError] = useState("");
+  const [fundsIndiaFile, setFundsIndiaFile] = useState<File | null>(null);
+  const [fundsIndiaImported, setFundsIndiaImported] = useState(false);
+  const [fundsIndiaCoveredByCas, setFundsIndiaCoveredByCas] = useState(false);
+  const [fundsIndiaPortfolio, setFundsIndiaPortfolio] = useState<CasPortfolio | null>(null);
+  const [fundsIndiaLoading, setFundsIndiaLoading] = useState(false);
+  const [fundsIndiaMessage, setFundsIndiaMessage] = useState("");
+  const [fundsIndiaError, setFundsIndiaError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedMonth, setSelectedMonth] = useState<string>("");
@@ -552,6 +564,60 @@ export default function DashboardPage() {
     }
   };
 
+  const fetchFundsIndiaStatus = async (token: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/mutual-funds/fundsindia/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as FundsIndiaStatus;
+      setFundsIndiaImported(Boolean(body.imported));
+      setFundsIndiaCoveredByCas(Boolean(body.covered_by_cas));
+    } catch {
+      // FundsIndia report import remains optional.
+    }
+  };
+
+  const handleFundsIndiaImport = async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    if (!fundsIndiaFile) {
+      setFundsIndiaError("Select your FundsIndia Holdings Report first.");
+      return;
+    }
+    setFundsIndiaLoading(true);
+    setFundsIndiaError("");
+    setFundsIndiaMessage("Reading the FundsIndia report and updating Net Worth...");
+    const formData = new FormData();
+    formData.append("file", fundsIndiaFile);
+    try {
+      const res = await fetch(`${API_BASE}/mutual-funds/fundsindia/import`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not import the FundsIndia report");
+      }
+      const portfolio = (await res.json()) as CasPortfolio;
+      setFundsIndiaPortfolio(portfolio);
+      setFundsIndiaImported(true);
+      setFundsIndiaMessage(
+        `Imported ${portfolio.scheme_count} FundsIndia holdings and updated Net Worth.`,
+      );
+      await fetchWealthSummary(token);
+    } catch (err: any) {
+      setFundsIndiaError(err.message || "Could not import the FundsIndia report");
+      setFundsIndiaMessage("");
+    } finally {
+      setFundsIndiaLoading(false);
+    }
+  };
+
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -561,6 +627,7 @@ export default function DashboardPage() {
     fetchData(token, selectedMonth, selectedSource);
     fetchWealthSummary(token);
     fetchCasStatus(token);
+    fetchFundsIndiaStatus(token);
     fetchPaytmStatus(token).then((connected) => {
       const returnedFromPaytm =
         new URLSearchParams(window.location.search).get("paytm") === "connected";
@@ -1038,6 +1105,85 @@ export default function DashboardPage() {
           {(sharekhanMessage || sharekhanError) && (
             <p className={sharekhanError ? "brokerNotice error" : "brokerNotice"}>
               {sharekhanError || sharekhanMessage}
+            </p>
+          )}
+        </section>
+
+        <section className="brokerCard casCard">
+          <div className="brokerIdentity">
+            <div className="brokerLogo fundLogo">FI</div>
+            <div>
+              <div className="brokerTitleRow">
+                <h2>Indian Mutual Funds · FundsIndia</h2>
+                <span className={fundsIndiaImported || fundsIndiaCoveredByCas ? "statusBadge connected" : "statusBadge"}>
+                  {fundsIndiaCoveredByCas
+                    ? "Covered by CAS"
+                    : fundsIndiaImported
+                      ? "Imported"
+                      : "Import required"}
+                </span>
+              </div>
+              <p>
+                Import the CSV or Excel Holdings Report downloaded from FundsIndia.
+                No FundsIndia password is stored.
+              </p>
+            </div>
+          </div>
+
+          {fundsIndiaPortfolio && (
+            <div className="brokerMetrics">
+              <div>
+                <span>Holdings</span>
+                <strong>{fundsIndiaPortfolio.scheme_count}</strong>
+              </div>
+              <div>
+                <span>Current value</span>
+                <strong>₹ {formatCurrency(fundsIndiaPortfolio.total_current_value)}</strong>
+              </div>
+              <div>
+                <span>Invested</span>
+                <strong>
+                  {fundsIndiaPortfolio.total_invested_value == null
+                    ? "Not included"
+                    : `₹ ${formatCurrency(fundsIndiaPortfolio.total_invested_value)}`}
+                </strong>
+              </div>
+              <div>
+                <span>Net Worth value</span>
+                <strong>¥ {formatCurrency(fundsIndiaPortfolio.total_current_value_jpy)}</strong>
+              </div>
+            </div>
+          )}
+
+          {fundsIndiaCoveredByCas ? (
+            <p className="brokerNotice">
+              FundsIndia holdings are already included in your consolidated CAS, so a
+              separate import is disabled to prevent double counting.
+            </p>
+          ) : (
+            <div className="casUploadRow">
+              <label className="filePicker">
+                <span>{fundsIndiaFile?.name || "Select FundsIndia CSV/XLSX report"}</span>
+                <input
+                  type="file"
+                  accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  onChange={(event) => setFundsIndiaFile(event.target.files?.[0] || null)}
+                />
+              </label>
+              <span />
+              <button
+                className="darkBtn"
+                onClick={handleFundsIndiaImport}
+                disabled={fundsIndiaLoading || !fundsIndiaFile}
+              >
+                {fundsIndiaLoading ? "Importing..." : "Import & sync"}
+              </button>
+            </div>
+          )}
+
+          {(fundsIndiaMessage || fundsIndiaError) && (
+            <p className={fundsIndiaError ? "brokerNotice error" : "brokerNotice"}>
+              {fundsIndiaError || fundsIndiaMessage}
             </p>
           )}
         </section>
