@@ -1,9 +1,11 @@
 import io
+import logging
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 import pdfplumber
+import pypdfium2 as pdfium
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
@@ -19,6 +21,7 @@ router = APIRouter(prefix="/mutual-funds/cas", tags=["Indian Mutual Funds"])
 MAX_CAS_SIZE = 15 * 1024 * 1024
 CAS_INSTITUTION = "CAMS/KFintech CAS"
 CAS_SOURCE_TYPE = "cas_pdf"
+logger = logging.getLogger(__name__)
 
 
 def _parse_cas_text(text: str) -> list[dict[str, Any]]:
@@ -26,17 +29,71 @@ def _parse_cas_text(text: str) -> list[dict[str, Any]]:
     return parse_cas_text(text).schemes
 
 
-def _extract_pdf(contents: bytes, password: str) -> str:
+def _extract_pdf_with_pdfplumber(contents: bytes, password: str) -> str:
+    with pdfplumber.open(io.BytesIO(contents), password=password or None) as pdf:
+        return "\n".join(page.extract_text() or "" for page in pdf.pages)
+
+
+def _extract_pdf_with_pdfium(contents: bytes, password: str) -> str:
+    """Fallback for encrypted CAMS PDFs that pdfminer cannot decode."""
+    document = pdfium.PdfDocument(contents, password=password or None)
+    pages: list[str] = []
     try:
-        with pdfplumber.open(io.BytesIO(contents), password=password or None) as pdf:
-            return "\n".join(page.extract_text() or "" for page in pdf.pages)
-    except Exception as exc:
-        message = str(exc).lower()
-        if "password" in message or "decrypt" in message:
-            detail = "The CAS PDF password is incorrect"
-        else:
-            detail = "The uploaded file could not be read as a CAS PDF"
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail) from None
+        for page_number in range(len(document)):
+            page = document[page_number]
+            text_page = page.get_textpage()
+            try:
+                pages.append(text_page.get_text_range())
+            finally:
+                text_page.close()
+                page.close()
+    finally:
+        document.close()
+    return "\n".join(pages)
+
+
+def _is_password_error(exc: Exception) -> bool:
+    message = f"{type(exc).__name__}: {exc}".lower()
+    return any(
+        marker in message
+        for marker in (
+            "password",
+            "decrypt",
+            "encrypted",
+            "security handler",
+            "format error 4",
+        )
+    )
+
+
+def _extract_pdf(contents: bytes, password: str) -> str:
+    errors: list[Exception] = []
+    for extractor in (_extract_pdf_with_pdfplumber, _extract_pdf_with_pdfium):
+        try:
+            text = extractor(contents, password)
+            if text.strip():
+                return text
+        except Exception as exc:
+            errors.append(exc)
+            logger.info(
+                "CAS extraction failed with %s: %s",
+                getattr(extractor, "__name__", type(extractor).__name__),
+                exc,
+            )
+
+    if errors and all(_is_password_error(exc) for exc in errors):
+        detail = "The CAS PDF password is incorrect"
+    elif not password:
+        detail = "This CAS PDF may be password-protected. Enter the password used when requesting it."
+    else:
+        detail = "The uploaded PDF opened, but no readable CAS text could be extracted"
+
+    logger.warning(
+        "Unable to extract CAS PDF with available readers: %s",
+        "; ".join(f"{type(exc).__name__}: {exc}" for exc in errors),
+    )
+    unprocessable = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
+    raise HTTPException(status_code=unprocessable, detail=detail)
 
 
 @router.get("/status")
@@ -89,7 +146,7 @@ async def import_cas(
     schemes = portfolio.schemes
     if not schemes:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
             detail=(
                 "No non-zero mutual-fund holdings were found in this CAMS/KFintech "
                 "summary or detailed CAS."
