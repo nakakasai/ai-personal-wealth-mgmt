@@ -1,0 +1,52 @@
+"""Synthetic Sharekhan holdings payload tests with no account data."""
+import unittest
+
+from sharekhan_equities import _holding_rows, _normalize_holding
+
+
+class SharekhanHoldingTests(unittest.TestCase):
+    def test_nested_holdings_are_found_and_normalized(self):
+        payload = {
+            "data": {
+                "holdings": [
+                    {
+                        "companyName": "Example Industries",
+                        "tradingSymbol": "EXAMPLE",
+                        "totalQty": "12",
+                        "avgPrice": "100.50",
+                        "ltp": "110.25",
+                        "isin": "INE000000001",
+                    }
+                ]
+            }
+        }
+        rows = _holding_rows(payload)
+        self.assertEqual(len(rows), 1)
+        holding = _normalize_holding(rows[0])
+        self.assertEqual(holding["quantity"], 12)
+        self.assertEqual(holding["invested_value"], 1206.0)
+        self.assertEqual(holding["current_value"], 1323.0)
+        self.assertTrue(holding["live_price_available"])
+
+    def test_missing_quote_uses_labelled_cost_basis(self):
+        holding = _normalize_holding(
+            {
+                "scripName": "Example Bank",
+                "holdingQty": 5,
+                "averagePrice": 250,
+            }
+        )
+        self.assertEqual(holding["current_value"], 1250)
+        self.assertIsNone(holding["last_price"])
+        self.assertFalse(holding["live_price_available"])
+
+    def test_zero_balance_is_excluded(self):
+        self.assertIsNone(
+            _normalize_holding(
+                {"companyName": "Closed Holding", "quantity": 0, "avgPrice": 1}
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
