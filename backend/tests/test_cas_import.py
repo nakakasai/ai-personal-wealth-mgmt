@@ -82,7 +82,7 @@ class CasImportTests(unittest.TestCase):
         with patch.object(
             mutual_funds,
             "_extract_pdf_with_pdfplumber",
-            side_effect=ValueError("document is encrypted; password required"),
+            side_effect=ValueError(""),
         ), patch.object(
             mutual_funds,
             "_extract_pdf_with_pdfium",
