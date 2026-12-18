@@ -1,6 +1,7 @@
 import os
 import re
 import secrets
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from threading import Lock
 from typing import Any
@@ -9,6 +10,7 @@ from urllib.parse import quote, unquote
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from SharekhanApi.sharekhanConnect import SharekhanConnect
+import requests
 from sqlalchemy.orm import Session
 
 from equities import _inr_to_jpy_rate
@@ -29,6 +31,8 @@ _user_sessions: dict[int, dict[str, str]] = {}
 _session_lock = Lock()
 SHAREKHAN_INSTITUTION = "Sharekhan"
 SHAREKHAN_SOURCE_TYPE = "api"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+QUOTE_TIMEOUT_SECONDS = 5
 
 
 def _setting(name: str) -> str:
@@ -202,8 +206,96 @@ def _normalize_holding(item: dict[str, Any]) -> dict[str, Any] | None:
             2,
         ),
         "live_price_available": live_price_available,
+        "price_source": "Sharekhan" if live_price_available else None,
         "currency": "INR",
     }
+
+
+def _yahoo_symbol(symbol: Any, exchange: Any) -> str | None:
+    text = str(symbol or "").strip().upper()
+    if not text:
+        return None
+    if text.endswith((".NS", ".BO")):
+        return text
+    exchange_text = str(exchange or "NSE").strip().upper()
+    suffix = ".BO" if exchange_text in {"BSE", "B"} else ".NS"
+    return f"{text}{suffix}"
+
+
+def _fetch_yahoo_quote(symbol: str) -> tuple[float | None, int | None]:
+    """Fetch a delayed exchange quote without making the portfolio request fail."""
+    try:
+        response = requests.get(
+            YAHOO_CHART_URL.format(symbol=quote(symbol, safe=".")),
+            params={"interval": "1d", "range": "1d"},
+            headers={"User-Agent": "AI-Finance-MVP/1.0"},
+            timeout=QUOTE_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        result = response.json().get("chart", {}).get("result") or []
+        if not result:
+            return None, None
+        meta = result[0].get("meta") or {}
+        price = _number(meta.get("regularMarketPrice"))
+        timestamp = meta.get("regularMarketTime")
+        return (price if price > 0 else None), (
+            int(timestamp) if isinstance(timestamp, (int, float)) else None
+        )
+    except (requests.RequestException, ValueError, TypeError, AttributeError):
+        return None, None
+
+
+def _apply_market_quotes(holdings: list[dict[str, Any]]) -> datetime | None:
+    """Fill missing Sharekhan prices using delayed NSE/BSE market quotes."""
+    targets: dict[str, list[dict[str, Any]]] = {}
+    for holding in holdings:
+        if holding["live_price_available"]:
+            continue
+        symbol = _yahoo_symbol(holding.get("symbol"), holding.get("exchange"))
+        if symbol:
+            targets.setdefault(symbol, []).append(holding)
+
+    if not targets:
+        return None
+
+    latest_timestamp: int | None = None
+    worker_count = min(6, len(targets))
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        futures = {
+            executor.submit(_fetch_yahoo_quote, symbol): symbol
+            for symbol in targets
+        }
+        for future in as_completed(futures):
+            symbol = futures[future]
+            try:
+                price, timestamp = future.result()
+            except Exception:
+                continue
+            if price is None:
+                continue
+            if timestamp is not None:
+                latest_timestamp = max(latest_timestamp or timestamp, timestamp)
+            for holding in targets[symbol]:
+                invested = holding["invested_value"]
+                current = holding["quantity"] * price
+                gain_loss = current - invested
+                holding.update(
+                    last_price=round(price, 4),
+                    current_value=round(current, 2),
+                    gain_loss=round(gain_loss, 2),
+                    gain_loss_percentage=round(
+                        gain_loss / invested * 100 if invested else 0,
+                        2,
+                    ),
+                    live_price_available=True,
+                    price_source="Yahoo Finance (delayed NSE/BSE quote)",
+                )
+
+    return (
+        datetime.utcfromtimestamp(latest_timestamp)
+        if latest_timestamp is not None
+        else None
+    )
 
 
 def _session_for(user_id: int) -> dict[str, str]:
@@ -263,6 +355,7 @@ def _portfolio(user_id: int, customer_id: str | None = None) -> dict[str, Any]:
             ),
         )
 
+    market_price_as_of = _apply_market_quotes(holdings)
     total_invested = sum(item["invested_value"] for item in holdings)
     total_current = sum(item["current_value"] for item in holdings)
     total_gain_loss = total_current - total_invested
@@ -276,6 +369,11 @@ def _portfolio(user_id: int, customer_id: str | None = None) -> dict[str, Any]:
         "holding_count": len(holdings),
         "quoted_holding_count": quoted_count,
         "valuation_is_estimated": quoted_count < len(holdings),
+        "price_source": (
+            "Yahoo Finance delayed NSE/BSE quotes with Sharekhan fallback"
+            if quoted_count
+            else "Sharekhan cost basis"
+        ),
         "total_invested_value": round(total_invested, 2),
         "total_current_value": round(total_current, 2),
         "total_gain_loss": round(total_gain_loss, 2),
@@ -288,7 +386,7 @@ def _portfolio(user_id: int, customer_id: str | None = None) -> dict[str, Any]:
         "total_invested_value_jpy": round(total_invested * fx_rate, 2),
         "total_current_value_jpy": round(total_current * fx_rate, 2),
         "total_gain_loss_jpy": round(total_gain_loss * fx_rate, 2),
-        "price_as_of": datetime.utcnow(),
+        "price_as_of": market_price_as_of or datetime.utcnow(),
         "holdings": holdings,
     }
 
@@ -456,9 +554,9 @@ def sync_sharekhan_equity(
         .first()
     )
     valuation_label = (
-        "partly estimated at cost because Sharekhan omitted live prices"
+        "partly estimated at cost because some market quotes were unavailable"
         if portfolio["valuation_is_estimated"]
-        else "valued using Sharekhan prices"
+        else f"valued using {portfolio['price_source']}"
     )
     note = (
         f"Sharekhan: INR {portfolio['total_current_value']:,.2f} current value; "
