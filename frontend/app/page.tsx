@@ -57,6 +57,7 @@ type SharekhanPortfolio = PaytmPortfolio & {
   customer_id: string;
   quoted_holding_count: number;
   valuation_is_estimated: boolean;
+  price_source: string;
 };
 
 type CasPortfolio = {
@@ -971,7 +972,10 @@ export default function DashboardPage() {
                 <span>{sharekhanPortfolio.valuation_is_estimated ? "Estimated value" : "Current value"}</span>
                 <strong>₹ {formatCurrency(sharekhanPortfolio.total_current_value)}</strong>
                 {sharekhanPortfolio.valuation_is_estimated && (
-                  <small>Cost basis used where Sharekhan omitted live prices</small>
+                  <small>Cost basis used only where a market quote was unavailable</small>
+                )}
+                {!sharekhanPortfolio.valuation_is_estimated && (
+                  <small>{sharekhanPortfolio.price_source}</small>
                 )}
               </div>
               <div>
