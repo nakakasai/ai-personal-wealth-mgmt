@@ -53,6 +53,12 @@ type PaytmPortfolio = {
   price_as_of: string;
 };
 
+type SharekhanPortfolio = PaytmPortfolio & {
+  customer_id: string;
+  quoted_holding_count: number;
+  valuation_is_estimated: boolean;
+};
+
 type CasPortfolio = {
   source: string;
   scheme_count: number;
@@ -220,6 +226,13 @@ export default function DashboardPage() {
   const [paytmLoading, setPaytmLoading] = useState(false);
   const [paytmMessage, setPaytmMessage] = useState("");
   const [paytmError, setPaytmError] = useState("");
+  const [sharekhanConnected, setSharekhanConnected] = useState(false);
+  const [sharekhanCustomerIdAvailable, setSharekhanCustomerIdAvailable] = useState(false);
+  const [sharekhanCustomerId, setSharekhanCustomerId] = useState("");
+  const [sharekhanPortfolio, setSharekhanPortfolio] = useState<SharekhanPortfolio | null>(null);
+  const [sharekhanLoading, setSharekhanLoading] = useState(false);
+  const [sharekhanMessage, setSharekhanMessage] = useState("");
+  const [sharekhanError, setSharekhanError] = useState("");
   const [casFile, setCasFile] = useState<File | null>(null);
   const [casPassword, setCasPassword] = useState("");
   const [casImported, setCasImported] = useState(false);
@@ -374,6 +387,112 @@ export default function DashboardPage() {
     }
   };
 
+  const sharekhanCustomerParam = () => {
+    const value = sharekhanCustomerId.trim();
+    return value ? `?customer_id=${encodeURIComponent(value)}` : "";
+  };
+
+  const fetchSharekhanPortfolio = async (token: string) => {
+    const res = await fetch(
+      `${API_BASE}/equities/sharekhan/holdings${sharekhanCustomerParam()}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || "Failed to load Sharekhan holdings");
+    }
+    const portfolio = (await res.json()) as SharekhanPortfolio;
+    setSharekhanPortfolio(portfolio);
+    setSharekhanCustomerId(portfolio.customer_id);
+    setSharekhanCustomerIdAvailable(true);
+    return portfolio;
+  };
+
+  const fetchSharekhanStatus = async (token: string) => {
+    const res = await fetch(`${API_BASE}/equities/sharekhan/status`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return false;
+    const body = await res.json();
+    const connected = Boolean(body.connected);
+    setSharekhanConnected(connected);
+    setSharekhanCustomerIdAvailable(Boolean(body.customer_id_available));
+    if (connected && body.customer_id_available) {
+      try {
+        await fetchSharekhanPortfolio(token);
+      } catch {
+        // Keep the connection status visible if holdings are temporarily unavailable.
+      }
+    }
+    return connected;
+  };
+
+  const handleSharekhanConnect = async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    setSharekhanLoading(true);
+    setSharekhanError("");
+    setSharekhanMessage("Redirecting to Sharekhan secure login...");
+    try {
+      const res = await fetch(`${API_BASE}/equities/sharekhan/connect`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not start Sharekhan connection");
+      }
+      const body = await res.json();
+      window.location.assign(body.login_url);
+    } catch (err: any) {
+      setSharekhanError(err.message || "Could not connect Sharekhan");
+      setSharekhanMessage("");
+      setSharekhanLoading(false);
+    }
+  };
+
+  const handleSharekhanSync = async (providedToken?: string) => {
+    const token = providedToken || localStorage.getItem("token");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    setSharekhanLoading(true);
+    setSharekhanError("");
+    setSharekhanMessage("Retrieving Sharekhan holdings and updating Net Worth...");
+    try {
+      const res = await fetch(
+        `${API_BASE}/equities/sharekhan/sync${sharekhanCustomerParam()}`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Failed to synchronize Sharekhan portfolio");
+      }
+      const portfolio = (await res.json()) as SharekhanPortfolio;
+      setSharekhanPortfolio(portfolio);
+      setSharekhanConnected(true);
+      setSharekhanCustomerId(portfolio.customer_id);
+      setSharekhanCustomerIdAvailable(true);
+      setSharekhanMessage(
+        portfolio.valuation_is_estimated
+          ? `Updated ${portfolio.holding_count} holdings. Some current prices were unavailable, so those holdings use cost value.`
+          : `Updated ${portfolio.holding_count} holdings using ECB FX rate dated ${portfolio.fx_rate_date}.`,
+      );
+      await fetchWealthSummary(token);
+    } catch (err: any) {
+      setSharekhanError(err.message || "Failed to synchronize Sharekhan portfolio");
+      setSharekhanMessage("");
+    } finally {
+      setSharekhanLoading(false);
+    }
+  };
+
   const handleCasImport = async () => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -446,6 +565,15 @@ export default function DashboardPage() {
         new URLSearchParams(window.location.search).get("paytm") === "connected";
       if (connected && returnedFromPaytm) {
         handlePaytmSync(token).finally(() => {
+          window.history.replaceState({}, "", window.location.pathname);
+        });
+      }
+    });
+    fetchSharekhanStatus(token).then((connected) => {
+      const returnedFromSharekhan =
+        new URLSearchParams(window.location.search).get("sharekhan") === "connected";
+      if (connected && returnedFromSharekhan) {
+        handleSharekhanSync(token).finally(() => {
           window.history.replaceState({}, "", window.location.pathname);
         });
       }
@@ -812,6 +940,100 @@ export default function DashboardPage() {
           {(paytmMessage || paytmError) && (
             <p className={paytmError ? "brokerNotice error" : "brokerNotice"}>
               {paytmError || paytmMessage}
+            </p>
+          )}
+        </section>
+
+        <section className="brokerCard">
+          <div className="brokerIdentity">
+            <div className="brokerLogo">SK</div>
+            <div>
+              <div className="brokerTitleRow">
+                <h2>Indian Equity · Sharekhan</h2>
+                <span className={sharekhanConnected ? "statusBadge connected" : "statusBadge"}>
+                  {sharekhanConnected ? "Connected" : "Not connected"}
+                </span>
+              </div>
+              <p>
+                Official Sharekhan demat holdings with INR-to-JPY conversion
+                and automatic Net Worth synchronization.
+              </p>
+            </div>
+          </div>
+
+          {sharekhanPortfolio ? (
+            <div className="brokerMetrics">
+              <div>
+                <span>Invested</span>
+                <strong>₹ {formatCurrency(sharekhanPortfolio.total_invested_value)}</strong>
+              </div>
+              <div>
+                <span>{sharekhanPortfolio.valuation_is_estimated ? "Estimated value" : "Current value"}</span>
+                <strong>₹ {formatCurrency(sharekhanPortfolio.total_current_value)}</strong>
+                {sharekhanPortfolio.valuation_is_estimated && (
+                  <small>Cost basis used where Sharekhan omitted live prices</small>
+                )}
+              </div>
+              <div>
+                <span>Gain / loss</span>
+                <strong className={sharekhanPortfolio.total_gain_loss >= 0 ? "positive" : "negative"}>
+                  ₹ {formatCurrency(sharekhanPortfolio.total_gain_loss)}
+                  {" · "}
+                  {formatCurrency(sharekhanPortfolio.total_gain_loss_percentage)}%
+                </strong>
+              </div>
+              <div>
+                <span>Net Worth value</span>
+                <strong>¥ {formatCurrency(sharekhanPortfolio.total_current_value_jpy)}</strong>
+                <small>
+                  {sharekhanPortfolio.holding_count} holdings · ECB {sharekhanPortfolio.fx_rate_date}
+                </small>
+              </div>
+            </div>
+          ) : (
+            <p className="brokerEmpty">
+              Connect Sharekhan to retrieve and synchronize your equity holdings.
+            </p>
+          )}
+
+          {sharekhanConnected && !sharekhanCustomerIdAvailable && (
+            <div className="casUploadRow">
+              <input
+                className="passwordInput"
+                type="text"
+                inputMode="numeric"
+                value={sharekhanCustomerId}
+                onChange={(event) => setSharekhanCustomerId(event.target.value)}
+                placeholder="Sharekhan customer ID"
+                autoComplete="off"
+              />
+            </div>
+          )}
+
+          <div className="brokerActions">
+            <button
+              className="outlineBtn"
+              onClick={handleSharekhanConnect}
+              disabled={sharekhanLoading}
+            >
+              {sharekhanConnected ? "Reconnect Sharekhan" : "Connect Sharekhan"}
+            </button>
+            <button
+              className="darkBtn"
+              onClick={() => handleSharekhanSync()}
+              disabled={
+                !sharekhanConnected ||
+                sharekhanLoading ||
+                (!sharekhanCustomerIdAvailable && !sharekhanCustomerId.trim())
+              }
+            >
+              {sharekhanLoading ? "Working..." : "Refresh Portfolio"}
+            </button>
+          </div>
+
+          {(sharekhanMessage || sharekhanError) && (
+            <p className={sharekhanError ? "brokerNotice error" : "brokerNotice"}>
+              {sharekhanError || sharekhanMessage}
             </p>
           )}
         </section>
