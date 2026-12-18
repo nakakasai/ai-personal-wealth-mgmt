@@ -4,7 +4,7 @@ import secrets
 from datetime import datetime, timedelta
 from threading import Lock
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
@@ -62,6 +62,12 @@ def _find_string(payload: Any, names: set[str]) -> str | None:
 
 def _canonical_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _normalize_request_token(token: str) -> str:
+    """Restore query-decoded Base64 before the Sharekhan SDK decrypts it."""
+    normalized = unquote(token).strip().replace(" ", "+")
+    return normalized + ("=" * (-len(normalized) % 4))
 
 
 def _number(value: Any, default: float = 0) -> float:
@@ -351,6 +357,7 @@ def sharekhan_callback(
 
     try:
         client = SharekhanConnect(api_key=api_key)
+        token = _normalize_request_token(token)
         if version_id:
             encrypted_token = client.generate_session(token, secret_key)
         else:
