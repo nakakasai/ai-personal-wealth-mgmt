@@ -1,10 +1,19 @@
 """Synthetic Sharekhan holdings payload tests with no account data."""
 import unittest
 
-from sharekhan_equities import _holding_rows, _normalize_holding
+from sharekhan_equities import (
+    _holding_rows,
+    _normalize_holding,
+    _normalize_request_token,
+)
 
 
 class SharekhanHoldingTests(unittest.TestCase):
+    def test_callback_token_padding_is_restored(self):
+        self.assertEqual(_normalize_request_token("YWJjZA"), "YWJjZA==")
+        self.assertEqual(_normalize_request_token("YWJjK2RlZg%3D%3D"), "YWJjK2RlZg==")
+        self.assertEqual(_normalize_request_token("YWJj ZA"), "YWJj+ZA=")
+
     def test_nested_holdings_are_found_and_normalized(self):
         payload = {
             "data": {
