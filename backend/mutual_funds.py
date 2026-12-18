@@ -81,7 +81,9 @@ def _extract_pdf(contents: bytes, password: str) -> str:
                 exc,
             )
 
-    if errors and all(_is_password_error(exc) for exc in errors):
+    # One reader may fail generically while another positively identifies an
+    # incorrect password. Prefer the specific diagnosis in that case.
+    if errors and any(_is_password_error(exc) for exc in errors):
         detail = "The CAS PDF password is incorrect"
     elif not password:
         detail = "This CAS PDF may be password-protected. Enter the password used when requesting it."
