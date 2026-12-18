@@ -40,6 +40,25 @@ class SharekhanHoldingTests(unittest.TestCase):
         self.assertIsNone(holding["last_price"])
         self.assertFalse(holding["live_price_available"])
 
+    def test_sharekhan_dpsr_field_names(self):
+        holding = _normalize_holding(
+            {
+                "scrip": "EXAMPLEBANK",
+                "exchange": "NSE",
+                "aval": "8",
+                "holdPrice": "125.50",
+                "holdValue": "1004.00",
+                "nsePrice": "140.00",
+                "mktValue": "1120.00",
+            }
+        )
+        self.assertEqual(holding["name"], "EXAMPLEBANK")
+        self.assertEqual(holding["quantity"], 8)
+        self.assertEqual(holding["average_price"], 125.5)
+        self.assertEqual(holding["last_price"], 140)
+        self.assertEqual(holding["invested_value"], 1004)
+        self.assertEqual(holding["current_value"], 1120)
+
     def test_zero_balance_is_excluded(self):
         self.assertIsNone(
             _normalize_holding(
