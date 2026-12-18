@@ -1,10 +1,14 @@
 """Synthetic Sharekhan holdings payload tests with no account data."""
 import unittest
+from unittest.mock import Mock, patch
 
 from sharekhan_equities import (
+    _apply_market_quotes,
+    _fetch_yahoo_quote,
     _holding_rows,
     _normalize_holding,
     _normalize_request_token,
+    _yahoo_symbol,
 )
 
 
@@ -74,6 +78,65 @@ class SharekhanHoldingTests(unittest.TestCase):
                 {"companyName": "Closed Holding", "quantity": 0, "avgPrice": 1}
             )
         )
+
+    def test_exchange_symbol_mapping(self):
+        self.assertEqual(_yahoo_symbol("CDSL", "NSE"), "CDSL.NS")
+        self.assertEqual(_yahoo_symbol("500325", "BSE"), "500325.BO")
+        self.assertEqual(_yahoo_symbol("CDSL.NS", "NSE"), "CDSL.NS")
+
+    @patch("sharekhan_equities.requests.get")
+    def test_yahoo_chart_quote_is_parsed(self, get):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {
+            "chart": {
+                "result": [{
+                    "meta": {
+                        "regularMarketPrice": 1810.25,
+                        "regularMarketTime": 1797595200,
+                    }
+                }]
+            }
+        }
+        get.return_value = response
+
+        self.assertEqual(_fetch_yahoo_quote("CDSL.NS"), (1810.25, 1797595200))
+
+    @patch("sharekhan_equities._fetch_yahoo_quote")
+    def test_missing_sharekhan_price_is_replaced_by_market_quote(self, fetch):
+        fetch.return_value = (200.0, 1797595200)
+        holding = _normalize_holding({
+            "tradingSymbol": "EXAMPLE",
+            "exchange": "NSE",
+            "aval": "5",
+            "holdPrice": "150",
+        })
+
+        quote_time = _apply_market_quotes([holding])
+
+        self.assertIsNotNone(quote_time)
+        self.assertEqual(holding["last_price"], 200)
+        self.assertEqual(holding["current_value"], 1000)
+        self.assertEqual(holding["gain_loss"], 250)
+        self.assertEqual(holding["gain_loss_percentage"], 33.33)
+        self.assertTrue(holding["live_price_available"])
+        self.assertIn("Yahoo Finance", holding["price_source"])
+
+    @patch("sharekhan_equities._fetch_yahoo_quote")
+    def test_quote_failure_keeps_cost_basis_fallback(self, fetch):
+        fetch.return_value = (None, None)
+        holding = _normalize_holding({
+            "tradingSymbol": "EXAMPLE",
+            "exchange": "NSE",
+            "aval": "5",
+            "holdPrice": "150",
+        })
+
+        _apply_market_quotes([holding])
+
+        self.assertEqual(holding["current_value"], 750)
+        self.assertFalse(holding["live_price_available"])
+        self.assertIsNone(holding["price_source"])
 
 
 if __name__ == "__main__":
