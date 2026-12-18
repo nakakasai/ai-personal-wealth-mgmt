@@ -89,7 +89,8 @@ def _value(item: dict[str, Any], *aliases: str) -> Any:
 
 _QUANTITY_FIELDS = (
     "quantity", "qty", "totalQty", "holdingQty", "freeQty", "dpQty",
-    "balanceQty", "totalQuantity", "netQty",
+    "balanceQty", "totalQuantity", "netQty", "aval", "avlQty",
+    "availableQty", "investmentQty",
 )
 
 
@@ -97,7 +98,7 @@ def _looks_like_holding(item: dict[str, Any]) -> bool:
     return _value(item, *_QUANTITY_FIELDS) is not None and _value(
         item,
         "companyName", "scripName", "tradingSymbol", "symbol",
-        "securityName", "displayName", "isin",
+        "securityName", "displayName", "scrip", "scripCode", "name", "isin",
     ) is not None
 
 
@@ -134,21 +135,30 @@ def _normalize_holding(item: dict[str, Any]) -> dict[str, Any] | None:
         _value(
             item,
             "averagePrice", "avgPrice", "costPrice", "buyAvgPrice",
-            "purchasePrice", "averageCost",
+            "purchasePrice", "averageCost", "holdPrice", "buyPrice",
         )
     )
     last_price = _number(
         _value(
             item,
             "ltp", "lastPrice", "lastTradedPrice", "closingPrice",
-            "closePrice", "marketPrice", "currentPrice",
+            "closePrice", "marketPrice", "currentPrice", "nsePrice",
+            "nseLtp", "bseLtp", "mktPrice",
         )
     )
     invested_value = _number(
-        _value(item, "investedValue", "costValue", "investmentValue")
+        _value(
+            item,
+            "investedValue", "costValue", "investmentValue", "holdValue",
+            "buyValue",
+        )
     ) or quantity * average_price
     current_value = _number(
-        _value(item, "marketValue", "currentValue", "valuation", "holdingValue")
+        _value(
+            item,
+            "marketValue", "currentValue", "valuation", "holdingValue",
+            "mktValue",
+        )
     )
     live_price_available = bool(last_price or current_value)
     if not current_value and last_price:
@@ -166,11 +176,13 @@ def _normalize_holding(item: dict[str, Any]) -> dict[str, Any] | None:
             _value(
                 item,
                 "companyName", "scripName", "securityName", "displayName",
-                "tradingSymbol", "symbol", "isin",
+                "tradingSymbol", "symbol", "scrip", "scripCode", "name", "isin",
             )
             or "Unknown security"
         ),
-        "symbol": _value(item, "tradingSymbol", "symbol", "scripCode"),
+        "symbol": _value(
+            item, "tradingSymbol", "symbol", "scrip", "scripCode", "name"
+        ),
         "exchange": _value(item, "exchange", "exchangeCode"),
         "isin": _value(item, "isin", "isinCode"),
         "quantity": round(quantity, 6),
