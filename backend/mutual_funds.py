@@ -21,6 +21,8 @@ router = APIRouter(prefix="/mutual-funds/cas", tags=["Indian Mutual Funds"])
 MAX_CAS_SIZE = 15 * 1024 * 1024
 CAS_INSTITUTION = "CAMS/KFintech CAS"
 CAS_SOURCE_TYPE = "cas_pdf"
+FUNDSINDIA_INSTITUTION = "FundsIndia"
+FUNDSINDIA_SOURCE_TYPE = "fundsindia_report"
 logger = logging.getLogger(__name__)
 
 
@@ -190,6 +192,15 @@ async def import_cas(
     asset = existing[0] if existing else None
     for duplicate in existing[1:]:
         db.delete(duplicate)
+    # A consolidated CAS supersedes a standalone FundsIndia report. Keeping
+    # both assets would count the same mutual-fund holdings twice.
+    standalone_fundsindia_assets = db.query(WealthAsset).filter(
+        WealthAsset.user_id == user_id,
+        WealthAsset.institution == FUNDSINDIA_INSTITUTION,
+        WealthAsset.source_type == FUNDSINDIA_SOURCE_TYPE,
+    ).all()
+    for standalone_asset in standalone_fundsindia_assets:
+        db.delete(standalone_asset)
     note = (
         f"CAS: INR {total_current_inr:,.2f} current value; "
         f"{len(schemes)} holdings ({portfolio.statement_format} CAS); converted at 1 INR = {fx_rate:.6f} JPY "
