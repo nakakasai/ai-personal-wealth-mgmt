@@ -82,6 +82,21 @@ type FundsIndiaStatus = {
   covered_by_cas: boolean;
 };
 
+type FundsIndiaStockPortfolio = {
+  broker: string;
+  holding_count: number;
+  currency: "INR";
+  base_currency: "JPY";
+  total_invested_value: number | null;
+  total_current_value: number;
+  total_gain_loss: number | null;
+  total_gain_loss_percentage: number | null;
+  inr_to_jpy_rate: number;
+  fx_rate_date: string;
+  total_invested_value_jpy: number | null;
+  total_current_value_jpy: number;
+};
+
 const CATEGORY_COLORS = [
   "#2563EB",
   "#7C3AED",
@@ -253,6 +268,12 @@ export default function DashboardPage() {
   const [fundsIndiaLoading, setFundsIndiaLoading] = useState(false);
   const [fundsIndiaMessage, setFundsIndiaMessage] = useState("");
   const [fundsIndiaError, setFundsIndiaError] = useState("");
+  const [fundsIndiaStockFile, setFundsIndiaStockFile] = useState<File | null>(null);
+  const [fundsIndiaStockImported, setFundsIndiaStockImported] = useState(false);
+  const [fundsIndiaStockPortfolio, setFundsIndiaStockPortfolio] = useState<FundsIndiaStockPortfolio | null>(null);
+  const [fundsIndiaStockLoading, setFundsIndiaStockLoading] = useState(false);
+  const [fundsIndiaStockMessage, setFundsIndiaStockMessage] = useState("");
+  const [fundsIndiaStockError, setFundsIndiaStockError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedMonth, setSelectedMonth] = useState<string>("");
@@ -618,6 +639,59 @@ export default function DashboardPage() {
     }
   };
 
+  const fetchFundsIndiaStockStatus = async (token: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/equities/fundsindia/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const body = await res.json();
+      setFundsIndiaStockImported(Boolean(body.imported));
+    } catch {
+      // FundsIndia equity report import remains optional.
+    }
+  };
+
+  const handleFundsIndiaStockImport = async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    if (!fundsIndiaStockFile) {
+      setFundsIndiaStockError("Select your FundsIndia Equity Holdings Report first.");
+      return;
+    }
+    setFundsIndiaStockLoading(true);
+    setFundsIndiaStockError("");
+    setFundsIndiaStockMessage("Reading FundsIndia stocks and updating Net Worth...");
+    const formData = new FormData();
+    formData.append("file", fundsIndiaStockFile);
+    try {
+      const res = await fetch(`${API_BASE}/equities/fundsindia/import`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not import FundsIndia stock holdings");
+      }
+      const portfolio = (await res.json()) as FundsIndiaStockPortfolio;
+      setFundsIndiaStockPortfolio(portfolio);
+      setFundsIndiaStockImported(true);
+      setFundsIndiaStockMessage(
+        `Imported ${portfolio.holding_count} stocks and updated Net Worth.`,
+      );
+      await fetchWealthSummary(token);
+    } catch (err: any) {
+      setFundsIndiaStockError(err.message || "Could not import FundsIndia stock holdings");
+      setFundsIndiaStockMessage("");
+    } finally {
+      setFundsIndiaStockLoading(false);
+    }
+  };
+
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -628,6 +702,7 @@ export default function DashboardPage() {
     fetchWealthSummary(token);
     fetchCasStatus(token);
     fetchFundsIndiaStatus(token);
+    fetchFundsIndiaStockStatus(token);
     fetchPaytmStatus(token).then((connected) => {
       const returnedFromPaytm =
         new URLSearchParams(window.location.search).get("paytm") === "connected";
@@ -1105,6 +1180,82 @@ export default function DashboardPage() {
           {(sharekhanMessage || sharekhanError) && (
             <p className={sharekhanError ? "brokerNotice error" : "brokerNotice"}>
               {sharekhanError || sharekhanMessage}
+            </p>
+          )}
+        </section>
+
+        <section className="brokerCard casCard">
+          <div className="brokerIdentity">
+            <div className="brokerLogo">FI</div>
+            <div>
+              <div className="brokerTitleRow">
+                <h2>Indian Equity · FundsIndia</h2>
+                <span className={fundsIndiaStockImported ? "statusBadge connected" : "statusBadge"}>
+                  {fundsIndiaStockImported ? "Imported" : "Import required"}
+                </span>
+              </div>
+              <p>
+                Import the Equity Holdings Report from the FundsIndia equity dashboard.
+              </p>
+            </div>
+          </div>
+
+          {fundsIndiaStockPortfolio && (
+            <div className="brokerMetrics">
+              <div>
+                <span>Holdings</span>
+                <strong>{fundsIndiaStockPortfolio.holding_count}</strong>
+              </div>
+              <div>
+                <span>Invested</span>
+                <strong>
+                  {fundsIndiaStockPortfolio.total_invested_value == null
+                    ? "Not included"
+                    : `₹ ${formatCurrency(fundsIndiaStockPortfolio.total_invested_value)}`}
+                </strong>
+              </div>
+              <div>
+                <span>Current value</span>
+                <strong>₹ {formatCurrency(fundsIndiaStockPortfolio.total_current_value)}</strong>
+                <small>Using prices reported by FundsIndia</small>
+              </div>
+              <div>
+                <span>Gain / loss</span>
+                <strong className={(fundsIndiaStockPortfolio.total_gain_loss || 0) >= 0 ? "positive" : "negative"}>
+                  {fundsIndiaStockPortfolio.total_gain_loss == null
+                    ? "Not included"
+                    : `₹ ${formatCurrency(fundsIndiaStockPortfolio.total_gain_loss)} · ${formatCurrency(fundsIndiaStockPortfolio.total_gain_loss_percentage || 0)}%`}
+                </strong>
+              </div>
+              <div>
+                <span>Net Worth value</span>
+                <strong>¥ {formatCurrency(fundsIndiaStockPortfolio.total_current_value_jpy)}</strong>
+              </div>
+            </div>
+          )}
+
+          <div className="casUploadRow">
+            <label className="filePicker">
+              <span>{fundsIndiaStockFile?.name || "Select FundsIndia equity CSV/XLSX"}</span>
+              <input
+                type="file"
+                accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                onChange={(event) => setFundsIndiaStockFile(event.target.files?.[0] || null)}
+              />
+            </label>
+            <span />
+            <button
+              className="darkBtn"
+              onClick={handleFundsIndiaStockImport}
+              disabled={fundsIndiaStockLoading || !fundsIndiaStockFile}
+            >
+              {fundsIndiaStockLoading ? "Importing..." : "Import stocks"}
+            </button>
+          </div>
+
+          {(fundsIndiaStockMessage || fundsIndiaStockError) && (
+            <p className={fundsIndiaStockError ? "brokerNotice error" : "brokerNotice"}>
+              {fundsIndiaStockError || fundsIndiaStockMessage}
             </p>
           )}
         </section>
