@@ -56,6 +56,7 @@ app.include_router(equities.router)
 app.include_router(sharekhan_equities.router)
 app.include_router(mutual_funds.router)
 app.include_router(fundsindia.router)
+app.include_router(fundsindia.stock_router)
 
 
 # =====================================================
